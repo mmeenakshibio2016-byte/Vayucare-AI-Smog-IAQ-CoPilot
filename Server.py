@@ -1,14 +1,22 @@
 import hashlib
 import json
-import math
 import os
-from datetime import datetime
 from urllib.parse import quote
 
 import pandas as pd
+import plotly.express as px
 import requests
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
+
+from air_quality import (
+    aqi_category,
+    build_forecast,
+    fallback_air_quality,
+    fallback_weather,
+    household_priority,
+    summarize_plan,
+)
 
 
 st.set_page_config(
@@ -117,62 +125,6 @@ def fetch_air_quality(latitude, longitude):
     return response.json()
 
 
-def aqi_category(aqi):
-    if aqi <= 50:
-        return "Good", "#22c55e"
-    if aqi <= 100:
-        return "Moderate", "#eab308"
-    if aqi <= 150:
-        return "Unhealthy for sensitive groups", "#f97316"
-    if aqi <= 200:
-        return "Unhealthy", "#ef4444"
-    if aqi <= 300:
-        return "Very unhealthy", "#a855f7"
-    return "Hazardous", "#7f1d1d"
-
-
-def fallback_weather():
-    now = datetime.now()
-    hourly = {
-        "time": [],
-        "temperature_2m": [],
-        "relative_humidity_2m": [],
-        "wind_speed_10m": [],
-    }
-    for index in range(72):
-        hour = pd.Timestamp(now).floor("h") + pd.Timedelta(hours=index)
-        hourly["time"].append(hour.isoformat())
-        hourly["temperature_2m"].append(round(22 + 5 * math.sin(index / 5), 1))
-        hourly["relative_humidity_2m"].append(round(64 + 12 * math.sin(index / 8), 1))
-        hourly["wind_speed_10m"].append(round(8 + 4 * math.cos(index / 6), 1))
-    return {
-        "current": {
-            "temperature_2m": hourly["temperature_2m"][0],
-            "relative_humidity_2m": hourly["relative_humidity_2m"][0],
-            "wind_speed_10m": hourly["wind_speed_10m"][0],
-        },
-        "hourly": hourly,
-    }
-
-
-def fallback_air_quality():
-    now = pd.Timestamp.now().floor("h")
-    result = {
-        "time": [],
-        "pm2_5": [],
-        "pm10": [],
-        "us_aqi": [],
-    }
-    for index in range(72):
-        hour = now + pd.Timedelta(hours=index)
-        result["time"].append(hour.isoformat())
-        pm25 = round(55 + 35 * math.sin(index / 9) + (10 if 4 <= hour.hour <= 10 else 0), 1)
-        result["pm2_5"].append(max(5, pm25))
-        result["pm10"].append(round(max(12, pm25 * 1.45), 1))
-        result["us_aqi"].append(round(max(25, pm25 * 1.8), 0))
-    return {"hourly": result}
-
-
 def load_location(city):
     name, latitude, longitude = get_city_coordinates(city)
     weather_is_estimated = False
@@ -191,88 +143,6 @@ def load_location(city):
         air_is_estimated = True
 
     return name, latitude, longitude, weather, air, weather_is_estimated, air_is_estimated
-
-
-def build_forecast(weather, air):
-    weather_hourly = weather.get("hourly", {})
-    air_hourly = air.get("hourly", {})
-    weather_times = weather_hourly.get("time", [])
-    air_times = air_hourly.get("time", [])
-    if not weather_times or not air_times:
-        raise ValueError("Forecast data is unavailable")
-
-    weather_values = [
-        weather_hourly.get("temperature_2m"),
-        weather_hourly.get("relative_humidity_2m"),
-        weather_hourly.get("wind_speed_10m"),
-    ]
-    air_values = [
-        air_hourly.get("pm2_5"),
-        air_hourly.get("pm10"),
-        air_hourly.get("us_aqi"),
-    ]
-    if any(values is None or len(values) != len(weather_times) for values in weather_values):
-        raise ValueError("Weather forecast data is incomplete")
-    if any(values is None or len(values) != len(air_times) for values in air_values):
-        raise ValueError("Air-quality forecast data is incomplete")
-
-    frame = pd.DataFrame({
-        "time": pd.to_datetime(weather_times),
-        "temperature": weather_hourly.get("temperature_2m"),
-        "humidity": weather_hourly.get("relative_humidity_2m"),
-        "wind": weather_hourly.get("wind_speed_10m"),
-    })
-    air_frame = pd.DataFrame({
-        "time": pd.to_datetime(air_times),
-        "pm25": air_hourly.get("pm2_5"),
-        "pm10": air_hourly.get("pm10"),
-        "aqi": air_hourly.get("us_aqi"),
-    })
-    forecast = frame.merge(air_frame, on="time", how="inner")
-    numeric_columns = ["temperature", "humidity", "wind", "pm25", "pm10", "aqi"]
-    forecast[numeric_columns] = forecast[numeric_columns].apply(pd.to_numeric, errors="coerce")
-    forecast = forecast.dropna(subset=numeric_columns)
-    if forecast.empty:
-        raise ValueError("No complete weather and air-quality forecast hours are available")
-    return forecast
-
-
-def summarize_plan(forecast):
-    peak = forecast.loc[forecast["aqi"].idxmax()]
-    safe = forecast.loc[forecast["aqi"].idxmin()]
-    low_wind = forecast.loc[forecast["wind"].idxmin()]
-
-    peak_time = pd.Timestamp(peak["time"]).strftime("%a %I:%M %p")
-    safe_time = pd.Timestamp(safe["time"]).strftime("%a %I:%M %p")
-    low_wind_time = pd.Timestamp(low_wind["time"]).strftime("%a %I:%M %p")
-    return {
-        "peak_time": peak_time,
-        "peak_aqi": round(float(peak["aqi"])),
-        "safe_time": safe_time,
-        "safe_aqi": round(float(safe["aqi"])),
-        "low_wind_time": low_wind_time,
-    }
-
-
-def household_priority(household):
-    priorities = {
-        "Family with children": (
-            "When feasible, align school commutes and outdoor play with lower-AQI windows, "
-            "and follow school or local public-health guidance."
-        ),
-        "Elderly residents": (
-            "Plan strenuous outdoor activities for lower-AQI windows when possible, "
-            "and follow any clinician-provided guidance."
-        ),
-        "Asthma or respiratory illness": (
-            "Reduce outdoor exertion during higher-pollution periods and follow the "
-            "clinician-provided respiratory action plan."
-        ),
-        "General household": (
-            "Use the forecast to time outdoor activities and ventilation for lower-pollution windows."
-        ),
-    }
-    return priorities[household]
 
 
 def generate_llm_plan(location_name, household, activities, forecast, summary):
@@ -346,47 +216,77 @@ def generate_llm_plan(location_name, household, activities, forecast, summary):
 
 
 def render_map(latitude, longitude, location_name, forecast):
-    markers = [{"name": location_name, "lat": latitude, "lon": longitude, "aqi": forecast.iloc[0]["aqi"]}]
+    current_aqi = round(float(forecast.iloc[0]["aqi"]))
+    current_category, _ = aqi_category(current_aqi)
+    markers = [{
+        "Location": location_name,
+        "Latitude": latitude,
+        "Longitude": longitude,
+        "US AQI": current_aqi,
+        "Status": current_category,
+        "Marker type": "Forecast location",
+    }]
     city_name = location_name.split(",")[0]
     for name, lat, lon in STATIONS.get(city_name, []):
-        markers.append({"name": name, "lat": lat, "lon": lon, "aqi": None})
+        markers.append({
+            "Location": name,
+            "Latitude": lat,
+            "Longitude": lon,
+            "US AQI": None,
+            "Status": "Reference only",
+            "Marker type": "Landmark, not a monitor",
+        })
 
-    for marker in markers:
-        if marker["aqi"] is None:
-            marker["category"] = "Map reference only; not a station measurement"
-            marker["color"] = "#94a3b8"
-        else:
-            category, color = aqi_category(float(marker["aqi"]))
-            marker["category"] = category
-            marker["color"] = color
-            marker["aqi"] = round(float(marker["aqi"]))
-    marker_data = json.dumps(markers).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-
-    html = f"""
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <div id="map"
-         role="region"
-         aria-label="Interactive map showing the selected city and labeled air-quality reference points"
-         style="height: 420px; border-radius: 14px;"></div>
-    <script>
-      var map = L.map('map', {{zoomControl: true}}).setView([{latitude}, {longitude}], 10);
-      L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png', {{
-        attribution: '&copy; OpenStreetMap &copy; CARTO'
-      }}).addTo(map);
-      const markers = {marker_data};
-      markers.forEach((marker) => {{
-        const popup = document.createElement('div');
-        popup.textContent = marker.aqi === null
-          ? `${{marker.name}}: ${{marker.category}}`
-          : `${{marker.name}}: AQI ${{marker.aqi}} - ${{marker.category}}`;
-        L.circleMarker([marker.lat, marker.lon], {{
-          radius: 10, color: marker.color, fillColor: marker.color, fillOpacity: 0.75
-        }}).addTo(map).bindPopup(popup);
-      }});
-    </script>
-    """
-    st.components.v1.html(html, height=430)
+    marker_data = pd.DataFrame(markers)
+    figure = px.scatter_map(
+        marker_data,
+        lat="Latitude",
+        lon="Longitude",
+        color="Status",
+        hover_name="Location",
+        hover_data={
+            "Latitude": False,
+            "Longitude": False,
+            "US AQI": True,
+            "Status": True,
+            "Marker type": True,
+        },
+        color_discrete_map={
+            "Good": "#15803d",
+            "Moderate": "#a16207",
+            "Unhealthy for sensitive groups": "#c2410c",
+            "Unhealthy": "#b91c1c",
+            "Very unhealthy": "#7e22ce",
+            "Hazardous": "#7f1d1d",
+            "Reference only": "#475569",
+        },
+        zoom=9,
+        center={"lat": latitude, "lon": longitude},
+        map_style="open-street-map",
+        title=f"Air quality and map references near {location_name}",
+    )
+    figure.update_traces(marker={"size": 15})
+    figure.update_layout(height=430, margin={"l": 0, "r": 0, "t": 48, "b": 0})
+    st.plotly_chart(
+        figure,
+        width="stretch",
+        key="air-quality-map",
+        config={"displayModeBar": False},
+        alt=(
+            f"Interactive map centered on {location_name}. The forecast marker shows AQI "
+            "and reference landmarks are identified as not monitor readings."
+        ),
+    )
+    st.subheader("Map data in text")
+    text_table = marker_data[["Location", "US AQI", "Status", "Marker type"]].copy()
+    text_table["US AQI"] = text_table["US AQI"].map(
+        lambda value: "Not measured" if pd.isna(value) else str(int(value))
+    )
+    st.dataframe(
+        text_table,
+        hide_index=True,
+        width="stretch",
+    )
 
 
 st.title("VayuCare AI - Smog & IAQ Co-Pilot")
@@ -451,7 +351,7 @@ if weather_is_estimated or air_is_estimated:
 
 summary = summarize_plan(forecast)
 current = forecast.iloc[0]
-category, category_color = aqi_category(float(current["aqi"]))
+category, _ = aqi_category(float(current["aqi"]))
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("US AQI", f"{round(float(current['aqi']))}", category)
@@ -465,8 +365,8 @@ tab_map, tab_forecast, tab_plan, tab_iaq = st.tabs(
 
 with tab_map:
     st.caption(
-        "Map colors include text labels in marker popups. Reference pins are landmarks, not "
-        "monitor readings; use the forecast tab for hourly air-quality values."
+        "Select map markers for details. The table below is a text alternative; reference landmarks "
+        "are not monitor readings. Use the forecast tab for hourly AQI values."
     )
     map_col, link_col = st.columns([4, 1])
     with map_col:
@@ -493,10 +393,23 @@ with tab_forecast:
         "pm10": "PM10 (ug/m3)",
         "aqi": "US AQI",
     })
-    st.line_chart(
-        forecast_table.set_index("time")[["US AQI", "PM2.5 (ug/m3)"]],
-        height=320,
-        color=["#ef4444", "#f97316"],
+    forecast_chart = px.line(
+        forecast_table,
+        x="time",
+        y=["US AQI", "PM2.5 (ug/m3)"],
+        labels={"time": "Local forecast time", "value": "Reading", "variable": "Measure"},
+        color_discrete_sequence=["#b91c1c", "#9a3412"],
+    )
+    forecast_chart.update_layout(height=320, legend_title_text="Measure")
+    st.plotly_chart(
+        forecast_chart,
+        width="stretch",
+        key="hourly-aqi-forecast",
+        config={"displayModeBar": False},
+        alt=(
+            "Line chart of hourly US AQI and PM2.5 values across the next 72 hours; "
+            "the table below contains the same data."
+        ),
     )
     st.dataframe(
         forecast_table,
@@ -552,7 +465,7 @@ with tab_iaq:
     st.subheader("Low-cost IAQ actions")
     i1, i2 = st.columns(2)
     i1.markdown(
-        f"""
+        """
 ### Corsi-Rosenthal box
 Use four boxed fan filters in an enclosed cube, orient the fan outward, and keep it away from curtains.
 

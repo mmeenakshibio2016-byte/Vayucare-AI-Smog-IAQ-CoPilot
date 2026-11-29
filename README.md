@@ -29,17 +29,35 @@ python -m pip install -r requirements.txt
 python -m streamlit run Server.py
 ```
 
+Run the regression tests with:
+
+```bash
+python -m unittest discover -v
+```
+
+GitHub Actions also runs lint, syntax, test, and dependency-audit checks on pushes and pull requests.
+
 ## Deploy on Streamlit Community Cloud
 
 1. Push this repository, including `Server.py` and `requirements.txt`, to GitHub.
 2. In [Streamlit Community Cloud](https://share.streamlit.io/), create an app from this repository and select the branch and `Server.py` as the app entry point.
-3. Optionally add a `GOOGLE_API_KEY` secret in the app's settings to enable the personalized Gemini plan. The app works without this secret.
+3. Add `GOOGLE_API_KEY = "your-key"` in the app's **Settings → Secrets** to enable the personalized Gemini plan. The app works without this secret and clearly labels its rule-based fallback. Never commit the key to the repository.
 
 Streamlit Community Cloud installs dependencies from `requirements.txt` automatically.
+
+When Gemini is enabled, the city, household profile, selected concerns, and forecast are sent to Google to generate a plan. The city and coordinates are sent to Open-Meteo for geocoding and forecasts. Using detected location sends the requester's IP address to ipapi.co.
 
 ## Live app
 
 [Open VayuCare AI](https://vayucare-ai-smog-iaq-copilot.streamlit.app/)
+
+## How the app addresses the brief
+
+- **Future-focused guidance:** 72-hour weather and AQI forecasts identify the predicted AQI peak and lowest-AQI window.
+- **Household and lifestyle personalization:** city, household profile, and selected concerns shape the preventive routine; Gemini can generate a plan when configured.
+- **Indoor air quality:** the toolkit covers filtration, ventilation timing, and low-cost particle-reduction actions.
+- **Lower-emission alternatives and impact:** commute, exercise, cooking, and cleaning swaps explain likely exposure or emissions benefits without unsupported numerical health claims.
+- **Responsible use:** offline estimates are labeled, map landmarks are not represented as monitoring stations, and the app directs users to public-health or clinician guidance where appropriate.
 
 ## Demo recording guide
 
