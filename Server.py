@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -282,34 +283,66 @@ def generate_llm_plan(location_name, household, activities, forecast, summary):
         except (KeyError, StreamlitSecretNotFoundError):
             api_key = None
     if not api_key:
+        st.info(
+            "GenAI is not configured. Add GOOGLE_API_KEY to enable it; "
+            "showing the personalized preventive routine."
+        )
         return None
+
+    forecast_rows = forecast.head(24).copy()
+    forecast_rows["time"] = forecast_rows["time"].astype(str)
+    prompt = (
+        f"Create a concise 72-hour indoor and outdoor air-quality action plan for "
+        f"{location_name}. Household profile: {household}. Daily concerns: "
+        f"{json.dumps(activities)}. Forecast summary: {json.dumps(summary)}. "
+        f"Next 24 hourly weather and air-quality readings: "
+        f"{forecast_rows.to_json(orient='records')}. "
+        "Prioritize the selected concerns, recommend actions at the forecast times, and explain "
+        "for each action its likely exposure or emissions benefit without inventing numerical "
+        "health impacts. Include practical indoor filtration, ventilation, and low-emission swaps."
+    )
+    cache_key = hashlib.sha256(
+        json.dumps(
+            [
+                hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
+                location_name,
+                household,
+                activities,
+                summary,
+                prompt,
+            ],
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+    cached_plan = st.session_state.get("_vayucare_plan_cache")
+    if cached_plan and cached_plan["key"] == cache_key:
+        return cached_plan["plan"]
 
     try:
         from google import genai
-        from google.genai import types
+        from google.genai import errors, types
 
         client = genai.Client(api_key=api_key)
-        forecast_rows = forecast.head(24).copy()
-        forecast_rows["time"] = forecast_rows["time"].astype(str)
-        prompt = (
-            f"Create a concise 72-hour indoor and outdoor air-quality action plan for "
-            f"{location_name}. Household profile: {household}. Daily concerns: "
-            f"{json.dumps(activities)}. Forecast summary: {json.dumps(summary)}. "
-            f"Next 24 hourly weather and air-quality readings: "
-            f"{forecast_rows.to_json(orient='records')}. "
-            "Prioritize the selected concerns, recommend actions at the forecast times, and explain "
-            "for each action its likely exposure or emissions benefit without inventing numerical "
-            "health impacts. Include practical indoor filtration, ventilation, and low-emission swaps."
-        )
         response = client.models.generate_content(
             model="gemini-2.0-flash",
             contents=prompt,
             config=types.GenerateContentConfig(temperature=0.4),
         )
-        return response.text
-    except Exception as exc:
-        st.caption(f"AI coach unavailable ({type(exc).__name__}); showing the preventive routine.")
+    except ImportError:
+        st.error(
+            "The GenAI dependency is unavailable. Install the packages in requirements.txt to enable it."
+        )
         return None
+    except errors.APIError as exc:
+        st.warning(f"GenAI request failed ({type(exc).__name__}); showing the preventive routine.")
+        return None
+
+    if not response.text:
+        st.warning("GenAI returned an empty plan; showing the preventive routine.")
+        return None
+
+    st.session_state["_vayucare_plan_cache"] = {"key": cache_key, "plan": response.text}
+    return response.text
 
 
 def render_map(latitude, longitude, location_name, forecast):
@@ -332,7 +365,10 @@ def render_map(latitude, longitude, location_name, forecast):
     html = f"""
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <div id="map" style="height: 420px; border-radius: 14px;"></div>
+    <div id="map"
+         role="region"
+         aria-label="Interactive map showing the selected city and labeled air-quality reference points"
+         style="height: 420px; border-radius: 14px;"></div>
     <script>
       var map = L.map('map', {{zoomControl: true}}).setView([{latitude}, {longitude}], 10);
       L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png', {{
@@ -372,6 +408,11 @@ with st.sidebar:
         default=["School commute", "Outdoor exercise"],
     )
     detect_location = st.button("Use detected location")
+    st.caption(
+        "Privacy: city and forecast details go to Open-Meteo. If Gemini is enabled, your city, "
+        "household profile, selected concerns, and forecast are sent to Google to create a plan. "
+        "Using detected location sends your IP address to ipapi.co."
+    )
 
 if detect_location:
     try:
@@ -423,6 +464,10 @@ tab_map, tab_forecast, tab_plan, tab_iaq = st.tabs(
 )
 
 with tab_map:
+    st.caption(
+        "Map colors include text labels in marker popups. Reference pins are landmarks, not "
+        "monitor readings; use the forecast tab for hourly air-quality values."
+    )
     map_col, link_col = st.columns([4, 1])
     with map_col:
         render_map(latitude, longitude, location_name, forecast)
@@ -436,6 +481,10 @@ with tab_map:
             st.markdown(f"[View {name}](https://www.google.com/maps/search/?api=1&query={query})")
 
 with tab_forecast:
+    st.caption(
+        "The chart compares hourly US AQI and PM2.5. The table below provides the same forecast "
+        "as text for users who cannot interpret the chart."
+    )
     forecast_table = forecast.rename(columns={
         "temperature": "Temperature (C)",
         "humidity": "Humidity (%)",
@@ -452,7 +501,7 @@ with tab_forecast:
     st.dataframe(
         forecast_table,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config={"time": st.column_config.DatetimeColumn("Time", format="MMM DD, hh:mm a")},
     )
 

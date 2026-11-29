@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 import requests
@@ -102,12 +102,15 @@ class ServerAppTests(unittest.TestCase):
         ):
             app.run()
             self.assertTrue(any("school commutes and outdoor play" in item.value for item in app.info))
+            self.assertTrue(any("GenAI is not configured" in item.value for item in app.info))
 
             app.selectbox[0].set_value("Asthma or respiratory illness")
             app.run()
 
         self.assertFalse(app.exception, app.exception)
-        self.assertTrue(any("clinician-provided respiratory action plan" in item.value for item in app.info))
+        self.assertTrue(
+            any("clinician-provided respiratory action plan" in item.value for item in app.info)
+        )
 
     def test_offline_forecast_is_disclosed(self):
         app = AppTest.from_file("Server.py", default_timeout=30)
@@ -118,6 +121,66 @@ class ServerAppTests(unittest.TestCase):
 
         self.assertFalse(app.exception, app.exception)
         self.assertTrue(any("Estimated offline values" in item.value for item in app.warning))
+
+    def test_incomplete_forecast_payload_shows_validation_error(self):
+        app = AppTest.from_file("Server.py", default_timeout=30)
+
+        def incomplete_air_response(url, **kwargs):
+            response = self.live_api_response(url, **kwargs)
+            if "air-quality" in url:
+                response.data["hourly"]["pm2_5"].pop()
+            return response
+
+        with (
+            patch("requests.get", side_effect=incomplete_air_response),
+            patch.dict(os.environ, {"GOOGLE_API_KEY": ""}),
+            patch("streamlit.secrets", {}),
+        ):
+            app.run()
+
+        self.assertFalse(app.exception, app.exception)
+        self.assertTrue(
+            any("Air-quality forecast data is incomplete" in item.value for item in app.error)
+        )
+
+    def test_genai_plan_is_cached_for_unchanged_inputs(self):
+        from google import genai
+
+        app = AppTest.from_file("Server.py", default_timeout=30)
+        client = Mock()
+        client.models.generate_content.return_value.text = "Generated tailored plan."
+        with (
+            patch("requests.get", side_effect=self.live_api_response),
+            patch.dict(os.environ, {"GOOGLE_API_KEY": "test-key"}),
+            patch("streamlit.secrets", {}),
+            patch.object(genai, "Client", return_value=client),
+        ):
+            app.run()
+            app.run()
+
+        self.assertFalse(app.exception, app.exception)
+        self.assertEqual(client.models.generate_content.call_count, 1)
+
+    def test_genai_api_error_keeps_preventive_plan_available(self):
+        from google import genai
+        from google.genai import errors
+
+        app = AppTest.from_file("Server.py", default_timeout=30)
+        client = Mock()
+        client.models.generate_content.side_effect = errors.APIError(503, {"error": "unavailable"})
+        with (
+            patch("requests.get", side_effect=self.live_api_response),
+            patch.dict(os.environ, {"GOOGLE_API_KEY": "test-key"}),
+            patch("streamlit.secrets", {}),
+            patch.object(genai, "Client", return_value=client),
+        ):
+            app.run()
+
+        self.assertFalse(app.exception, app.exception)
+        self.assertTrue(any("GenAI request failed" in item.value for item in app.warning))
+        self.assertTrue(
+            any("Personalized preventive daily routine" in item.value for item in app.subheader)
+        )
 
     def test_unknown_city_does_not_use_default_city_coordinates(self):
         app = AppTest.from_file("Server.py", default_timeout=30)
