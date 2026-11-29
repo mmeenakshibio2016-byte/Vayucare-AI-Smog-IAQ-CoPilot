@@ -93,6 +93,22 @@ class ServerAppTests(unittest.TestCase):
         self.assertTrue(any("Cooking" in item.value for item in app.markdown))
         self.assertFalse(any("School commute:" in item.value for item in app.markdown))
 
+    def test_household_profile_changes_plan_priority(self):
+        app = AppTest.from_file("Server.py", default_timeout=30)
+        with (
+            patch("requests.get", side_effect=self.live_api_response),
+            patch.dict(os.environ, {"GOOGLE_API_KEY": ""}),
+            patch("streamlit.secrets", {}),
+        ):
+            app.run()
+            self.assertTrue(any("school commutes and outdoor play" in item.value for item in app.info))
+
+            app.selectbox[0].set_value("Asthma or respiratory illness")
+            app.run()
+
+        self.assertFalse(app.exception, app.exception)
+        self.assertTrue(any("clinician-provided respiratory action plan" in item.value for item in app.info))
+
     def test_offline_forecast_is_disclosed(self):
         app = AppTest.from_file("Server.py", default_timeout=30)
         self.run_without_genai_key(

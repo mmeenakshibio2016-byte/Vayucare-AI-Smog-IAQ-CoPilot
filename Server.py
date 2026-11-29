@@ -253,6 +253,27 @@ def summarize_plan(forecast):
     }
 
 
+def household_priority(household):
+    priorities = {
+        "Family with children": (
+            "When feasible, align school commutes and outdoor play with lower-AQI windows, "
+            "and follow school or local public-health guidance."
+        ),
+        "Elderly residents": (
+            "Plan strenuous outdoor activities for lower-AQI windows when possible, "
+            "and follow any clinician-provided guidance."
+        ),
+        "Asthma or respiratory illness": (
+            "Reduce outdoor exertion during higher-pollution periods and follow the "
+            "clinician-provided respiratory action plan."
+        ),
+        "General household": (
+            "Use the forecast to time outdoor activities and ventilation for lower-pollution windows."
+        ),
+    }
+    return priorities[household]
+
+
 def generate_llm_plan(location_name, household, activities, forecast, summary):
     api_key = os.getenv("GOOGLE_API_KEY")
     if not api_key:
@@ -333,7 +354,10 @@ def render_map(latitude, longitude, location_name, forecast):
 
 
 st.title("VayuCare AI - Smog & IAQ Co-Pilot")
-st.caption("Predict, prepare, and protect your household for the next 72 hours.")
+st.caption(
+    "A family-focused air-quality co-pilot: forecast local pollution, then tailor daily routines, "
+    "indoor air actions, and lower-emission choices to your household."
+)
 
 with st.sidebar:
     st.header("Plan your protection")
@@ -438,12 +462,13 @@ with tab_plan:
     c2.success(f"Best window: {summary['safe_time']} (AQI {summary['safe_aqi']})")
     c3.info(f"Lowest dispersion: {summary['low_wind_time']}")
 
+    st.info(f"**Household focus — {household}:** {household_priority(household)}")
     ai_plan = generate_llm_plan(location_name, household, activities, forecast, summary)
     if ai_plan:
         st.subheader("Personalized AI plan")
         st.markdown(ai_plan)
     else:
-        st.subheader("Preventive daily routine")
+        st.subheader("Personalized preventive daily routine")
         st.markdown(
             f"**{summary['safe_time']} — Ventilation:** This is the lowest-AQI forecast window. "
             "If outdoor conditions remain favorable, brief ventilation can refresh indoor air "
